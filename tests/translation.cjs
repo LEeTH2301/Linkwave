@@ -55,6 +55,29 @@ function player(lang='en',selection={}){
  vm.runInNewContext(scripts,state);
  return {state,translating,finish};
 }
+test('Korean audio with English-only CC uses verified screen times once, keeps a sparse result selectable, and respects the setting',async()=>{
+ for(const mode of ['complete','partial','off']){
+  const {state}=player();const calls=[],storage=new Map();
+  const foreign=text+'\n\n00:06.000 --> 00:07.000\nThree';
+  const rows=[{start:1,end:2,text:'첫 가사'},{start:3,end:4,text:'다음 가사'}];
+  state.s.scanKorean=mode!=='off';
+  state.lyricSnapshot=async(id,sel,value)=>{const key=sel?.screenKorean?'screen':'auto';if(value!==undefined)storage.set(key,value);return storage.get(key);};
+  state.native=async cmd=>{
+   calls.push(cmd);if(cmd==='caption')return {lang:'en',label:'English',audioLanguageCode:'ko',text:foreign};
+   if(cmd==='readKoreanScreen')return mode==='complete'?rows:rows.slice(0,1);
+   return null;
+  };
+  await state.loadLyrics('video');await state.loadLyrics('video');
+  assert.equal(calls.filter(c=>c==='readKoreanScreen').length,mode==='off'?0:1);
+  assert.equal(state.cues[0].text,mode==='complete'?'첫 가사':'One');
+  assert.equal(storage.has('screen'),mode!=='off');
+  if(mode==='partial'){
+   state.s.lyrics.video={screenKorean:true};
+   await state.loadLyrics('video');
+   assert.equal(state.cues[0].text,'첫 가사');assert.equal(calls.filter(c=>c==='readKoreanScreen').length,1);
+  }
+ }
+});
 test('first and last real lyrics stay centered through intro and outro with their own seek targets',async()=>{
  const {state}=player('ko',{offset:2});let payload;
  state.visibleLyrics=true;state.s.style={before:1,after:1};state.pos=0;
@@ -565,6 +588,21 @@ test('a missing pinned source does not trigger auto selection or a new search',a
  };
  await state.loadLyrics('video');
  assert.match(vm.runInNewContext('translationInfo.message',state),/선택한 자막의 저장본/);
+});
+test('screen Korean can be previewed with no CC and is pinned only on Apply',async()=>{
+ for(const accept of [false,true]){
+  const {state}=player(),buttons=new Map(),snapshots=new Map(),nodes={accept:{}};let saved=0,reads=0;
+  const make=(tag,text)=>{const e={textContent:text,dataset:{},options:[],append(...xs){this.options.push(...xs);},querySelector(){return null;}};
+   if(tag==='button')buttons.set(text,e);return e;};
+  Object.assign(state,{choice:()=>({id:'video',title:'노래'}),el:make,$:id=>nodes[id],field(){},input:value=>({value}),
+   select:(_,value)=>Object.assign(make('select'),{value}),save:()=>saved++,
+   async lyricSnapshot(id,sel,value){const key=sel.screenKorean?'screen':'old';if(value!==undefined)snapshots.set(key,value);return snapshots.get(key);},
+   async native(cmd){if(cmd==='cachedGeneratedLyrics'||cmd==='stopTranslation')return null;assert.equal(cmd,'readKoreanScreen');reads++;return [{start:2,end:4,text:'첫 가사'}];},
+   async dialog(_,fill){fill(make('div'));await buttons.get('영상 속 한글 가사 읽기').onclick();assert.equal(saved,0);return accept;}});
+  await state.captionPanel();assert.equal(saved,accept?1:0);assert.equal(snapshots.has('screen'),accept);
+  if(accept){await state.loadLyrics('video');assert.equal(state.cues[0].text,'첫 가사');}
+  assert.equal(reads,1);
+ }
 });
 for(const [buttonName,command] of [['분석 후 적용','analyzeCandidate'],['영상·음성 보강 분석','reinforceCandidate'],['남은 자막 찾기','findMissingTiming'],['다시 번역하기','retranslateCandidate']])
 test('caption dialog commits '+buttonName+' only on success',async()=>{

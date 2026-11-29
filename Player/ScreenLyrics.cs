@@ -9,7 +9,7 @@ namespace Linkwave;
 
 internal sealed partial class CaptionTranslation
 {
-    internal record ScreenLine(string text,double y);
+    internal record ScreenLine(string text,double y,double? x=null);
     internal record ScreenFrame(double time,ScreenLine[] lines);
     static string ScreenKey(string s)=>SpeechText(s.Normalize(NormalizationForm.FormKC));
     static double ScreenScore(string a,string b){
@@ -41,9 +41,9 @@ internal sealed partial class CaptionTranslation
             if(proc.ExitCode!=0)throw new IOException("영상 글자 인식 실패 · "+error.Trim()[..Math.Min(240,error.Trim().Length)]);
         }finally{if(!proc.HasExited){try{proc.Kill(true);}catch(InvalidOperationException){}await proc.WaitForExitAsync();}}
     }
-    async Task<ScreenFrame[]> ScreenFrames(string id,string language,Action<string> status,CancellationToken token,TimingGap[]? gaps=null){
+    async Task<ScreenFrame[]> ScreenFrames(string id,string language,Action<string> status,CancellationToken token,TimingGap[]? gaps=null,bool koreanLyrics=false){
         if(language is not ("ja" or "en" or "ko"))throw new IOException("영상 자막의 언어를 선택하세요.");
-        var path=Path.Combine(GeneratedDirectory(id),"screen-ocr-v1-"+language+".json");
+        var path=Path.Combine(GeneratedDirectory(id),koreanLyrics?"screen-korean-frames-v2.json":"screen-ocr-v1-"+language+".json");
         var cached=await ReadJson<ScreenFrame[]>(path,token);
         if(cached is {Length:>0})return gaps==null?cached:cached.Where(f=>gaps.Any(g=>g.Contains(f.time))).ToArray();
         var frames=new List<ScreenFrame>();
@@ -66,15 +66,28 @@ internal sealed partial class CaptionTranslation
                 await RunScreenTool(Path.Combine(MediaTools.DirectoryPath,"ffmpeg.exe"),
                     ["-nostdin","-loglevel","error",..gap.Seek,"-i",video,..gap.Limit,"-vf","fps=2,scale=1280:720:force_original_aspect_ratio=decrease",
                      "-q:v","3",Path.Combine(images.FullName,"ocr-%08d.jpg")],null,token);
-                var clip=new List<ScreenFrame>();
                 var total=images.EnumerateFiles("ocr-*.jpg").Count();
-                if(total>0)await RunScreenTool(Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe"),
-                    ["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",Path.Combine(MediaTools.DirectoryPath,"read-caption-frames.ps1"),
-                     "-Folder",images.FullName,"-Language",language],line=>{
-                        if(JsonSerializer.Deserialize<ScreenFrame>(line) is {} frame)clip.Add(frame with {time=gap.Start+frame.time});
-                        if(clip.Count%10==1)status($"영상 속 자막 읽는 중 · {clip.Count}/{total}장");
-                     },token);
-                if(clip.Count!=total || total==0 && gaps==null)throw new IOException("분석할 영상 프레임이 부족합니다.");
+                async Task<List<ScreenFrame>> ReadFrames(DirectoryInfo folder,string label){
+                    var read=new List<ScreenFrame>();
+                    if(total>0)await RunScreenTool(Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe"),
+                        ["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",Path.Combine(MediaTools.DirectoryPath,"read-caption-frames.ps1"),
+                         "-Folder",folder.FullName,"-Language",language],line=>{
+                            if(JsonSerializer.Deserialize<ScreenFrame>(line) is {} frame)read.Add(frame with {time=gap.Start+frame.time});
+                            if(read.Count%10==1)status($"{label} · {read.Count}/{total}장");
+                         },token);
+                    if(read.Count!=total || total==0 && gaps==null)throw new IOException("분석할 영상 프레임이 부족합니다.");
+                    return read;
+                }
+                var clip=await ReadFrames(images,"영상 속 자막 읽는 중");
+                if(koreanLyrics){
+                    var strip=temp.CreateSubdirectory("lower");
+                    await RunScreenTool(Path.Combine(MediaTools.DirectoryPath,"ffmpeg.exe"),
+                        ["-nostdin","-loglevel","error","-framerate","2","-i",Path.Combine(images.FullName,"ocr-%08d.jpg"),
+                         "-vf","crop=iw*0.9:ih*0.36:iw*0.05:ih*0.60,scale=iw*1.5:ih*1.5","-q:v","2",Path.Combine(strip.FullName,"ocr-%08d.jpg")],null,token);
+                    var enlarged=await ReadFrames(strip,"하단 한글 확대 대조 중");
+                    for(int i=0;i<clip.Count;i++)
+                        clip[i]=clip[i] with {lines=[..clip[i].lines,..enlarged[i].lines.Select(l=>l with {x=.05+.90*l.x,y=.60+.36*l.y})]};
+                }
                 var valid=clip.Where(f=>gap.Contains(f.time)).ToArray();
                 await Captions.WriteJson(clipPath,valid,token);
                 frames.AddRange(valid);images.Delete(true);
@@ -177,6 +190,7 @@ internal sealed partial class CaptionTranslation
         }
     }
     internal static Cue[] VisibleOriginals(ScreenFrame[] frames,string lang,Cue[] korean){
+        if(lang=="ko")return KoreanScreenCues(frames,CancellationToken.None);
         if(korean.Length==0)return [];
         string Clean(string s)=>lang=="ja"?Regex.Replace(s,@"(?<=[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}])\s+(?=[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}])",""):s.Trim();
         bool Language(string s)=>lang=="ja"?Regex.IsMatch(s,"[ぁ-ヺ]"):Regex.IsMatch(s,"[A-Za-z]{2}") && !Regex.IsMatch(s,"[ぁ-ヺ가-힣一-龯]");
@@ -205,4 +219,61 @@ internal sealed partial class CaptionTranslation
     }
     internal async Task<Cue[]> ScreenCompanion(string id,string language,Cue[] korean,Action<string> status,CancellationToken token)=>
         VisibleOriginals(await ScreenFrames(id,language,status,token),language,korean);
+
+    internal async Task<Cue[]> ReadKoreanScreen(string id,Action<string> status,CancellationToken token){
+        MediaTools.Video(id);
+        var frames=await ScreenFrames(id,"ko",status,token,koreanLyrics:true);
+        status("반복해서 읽힌 한글과 표시 시각 대조 중");
+        return KoreanScreenCues(frames,token);
+    }
+
+    internal static Cue[] KoreanScreenCues(ScreenFrame[] frames,CancellationToken token){
+        // Each time sample gets one vote even when two crops or overlapping OCR bands see the same line.
+        var runs=new List<(Cue cue,double y)>();
+        var active=new Dictionary<(string key,int band),(double start,double last,double y,string text)>();
+        void Finish((double start,double last,double y,string text) run){
+            var duration=run.last+.5-run.start;
+            if(duration>=1 && duration<=18)runs.Add((new(run.start,run.last+.5,run.text),run.y));
+        }
+        foreach(var frame in frames.OrderBy(f=>f.time)){
+            token.ThrowIfCancellationRequested();
+            foreach(var line in frame.lines){
+                if(line.x is <.19 or >.81)continue;
+                var text=line.text.Trim();
+                int hangul=text.Count(c=>c is >= '가' and <= '힣');
+                if(hangul<2 || hangul*2<text.Count(char.IsLetter))continue;
+                var key=ScreenKey(text);
+                int band=(int)Math.Round(line.y*25);
+                var k=(key,band);
+                if(!active.ContainsKey(k)){
+                    if(active.TryGetValue((key,band-1),out var above) && Math.Abs(above.y-line.y)<.025)k=(key,band-1);
+                    else if(active.TryGetValue((key,band+1),out var below) && Math.Abs(below.y-line.y)<.025)k=(key,band+1);
+                }
+                if(active.TryGetValue(k,out var old)){
+                    if(frame.time<=old.last+.51){
+                        active[k]=(old.start,frame.time,old.y,old.text);continue;
+                    }
+                    Finish(old);
+                }
+                active[k]=(frame.time,frame.time,line.y,text);
+            }
+        }
+        foreach(var r in active.Values)Finish(r);
+        // A recurring row of changing text distinguishes lyrics from static interface labels.
+        var groups=runs.GroupBy(r=>(int)Math.Round(r.y*20)).Select(g=>new {
+            y=g.Average(r=>r.y), count=g.Select(r=>ScreenKey(r.cue.text)).Distinct().Count()
+        }).OrderByDescending(g=>g.count).ToArray();
+        if(groups.FirstOrDefault() is not {} lead || lead.count<2)return [];
+        var chosen=runs.Where(r=>Math.Abs(r.y-lead.y)<=.075).OrderBy(r=>r.cue.start).ThenBy(r=>r.y).ToArray();
+        var cues=new List<Cue>();
+        foreach(var group in chosen.GroupBy(r=>r.cue.start)){
+            var best=group.OrderByDescending(r=>r.cue.end).ThenBy(r=>Math.Abs(r.y-lead.y)).First().cue;
+            if(cues.Count>0 && best.start<cues[^1].end){
+                if(best.end<=cues[^1].end)continue;
+                cues[^1]=cues[^1] with {end=best.start};
+            }
+            cues.Add(best);
+        }
+        return cues.ToArray();
+    }
 }

@@ -146,6 +146,10 @@ internal static class Captions
             }
         }
         var language=doc.RootElement.TryGetProperty("language",out var audioLang)?audioLang.GetString():null;
+        if(string.IsNullOrWhiteSpace(language) || language=="und"){
+            var original=list.Where(t=>t.auto && t.original && !t.translated).Select(t=>Family(t.lang)).Distinct().ToArray();
+            language=original.Length==1?original[0]:null;
+        }
         list=list.Select(t=>t with {audioLanguage=!string.IsNullOrEmpty(language) && Family(t.lang)==Family(language)}).ToList();
         string Field(string name)=>doc.RootElement.TryGetProperty(name,out var field) && field.ValueKind==JsonValueKind.String?field.GetString()??"":"";
         var title=Field("track");if(title.Length==0)title=Field("title");
@@ -265,7 +269,7 @@ internal static class Captions
         var primary=korean??original??selected;
         if(primary==null && ko!=null && source!=null)throw new IOException("유튜브 자막을 불러오지 못했습니다. 다시 시도하세요.");
         if(primary==null)return language.Length==0?registered.FirstOrDefault():null;
-        if(language.Length==0 || Korean(language))await WriteJson(preferencePath,new Preference(primary.lang,primary.auto,original?.lang??audio,knownAudio),token);
+        if(language.Length==0 || Korean(language))await WriteJson(preferencePath,new Preference(primary.lang,primary.auto,audio??original?.lang,knownAudio),token);
         return WithAudio(korean!=null && original!=null?korean with {companion=original}:primary);
     }
     static async Task<SavedTrack> LoadTrack(string folder,Track track,CancellationToken token,bool refresh){

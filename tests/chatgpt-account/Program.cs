@@ -7,6 +7,40 @@ using System.Text;
 using System.Text.Json;
 using System.Web;
 
+if(args is ["--screen-regression"]){
+    var frames=Enumerable.Range(0,50).Select(i=>new CaptionTranslation.ScreenFrame(i*.5,
+        [new("고정 로고",.1,.48),new("체력 표시",.83,.06),new("English subtitle",.81,.5),
+         new(i<6?"처음 가사":i<10?"다음 가사":i==10?"잡음":"",.83,.5),
+         new(i<6?"처음 가사":"",.83,.5)])).ToArray();
+    var rows=CaptionTranslation.KoreanScreenCues(frames,default);
+    if(!rows.SequenceEqual([new CaptionTranslation.Cue(0,3,"처음 가사"),new CaptionTranslation.Cue(3,5,"다음 가사")]))
+        throw new Exception("Mixed-language screen, duplicate crops, logo or one-frame noise");
+    if(!CaptionTranslation.VisibleOriginals(frames,"ko",[]).SequenceEqual(rows))throw new Exception("Korean screen without a caption track");
+    Console.WriteLine("Korean screen cues, foreign text, static labels and single-frame noise passed.");
+    return;
+}
+if(args.Length is 2 or 3 && args[0]=="--read-screen-ko"){
+    var screenId=args[1];
+    var isolated=Directory.CreateTempSubdirectory("linkwave-screen-qa-");
+    try{
+        using var http=new HttpClient();
+        var service=new CaptionTranslation(isolated.FullName,http);
+        var rows=await service.ReadKoreanScreen(screenId,_=>{},default);
+        if(rows.Length<2 || rows.Any(c=>c.end<=c.start || !c.text.Any(ch=>ch is >= '가' and <= '힣')))throw new Exception("Invalid Korean OCR timeline");
+        var replay=await service.ReadKoreanScreen(screenId,message=>{
+            if(message.Contains("준비 중"))throw new Exception("Unexpected repeat download");
+        },default);
+        if(!replay.SequenceEqual(rows))throw new Exception("Cached frame replay changed the lyrics");
+        Console.WriteLine($"Verified {rows.Length} Korean cues; {rows[0].start:F1}s to {rows[^1].end:F1}s; offline replay identical.");
+        if(args.Length==3){
+            var track=JsonSerializer.Deserialize<Captions.SavedTrack>(await File.ReadAllTextAsync(args[2]))!;
+            var cc=CaptionTranslation.CaptionTimes(track.text);
+            var hits=cc.Count(c=>rows.Any(r=>Math.Min(r.end,c.end)-Math.Max(r.start,c.start)>=Math.Min(.5,(c.end-c.start)/2)));
+            Console.WriteLine($"Registered cue overlap: {hits}/{cc.Length}; automatic selection: {hits>=Math.Ceiling(cc.Length*.6)}");
+        }
+    }finally{isolated.Delete(true);}
+    return;
+}
 if(args is ["--recognize",var audioPath,var modelPath]){
     var recognized=await CaptionTranslation.Recognize(Path.GetFullPath(audioPath),Path.GetFullPath(modelPath),default);
     if(recognized.Length==0 || recognized.Any(c=>c.end<=c.start || string.IsNullOrWhiteSpace(c.text)) ||

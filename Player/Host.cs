@@ -12,13 +12,35 @@ using Microsoft.Win32;
 namespace Linkwave;
 class Program
 {
+    internal static readonly ReleaseUpdater Updates=new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Linkwave","Updates"),
+        Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory),ReleaseUpdater.Current);
+    static Mutex? OpenInstance(EventWaitHandle reopen,bool staged){
+        const string player=@"Local\LinkwavePlayer";
+        using var startup=new Mutex(false,@"Local\LinkwaveStartup");
+        if(!staged)try{startup.WaitOne();}catch(AbandonedMutexException){}
+        try{
+            if(Mutex.TryOpenExisting(player,out var existing)){existing.Dispose();reopen.Set();return null;}
+            if(!staged && Updates.LaunchNewer(next=>{
+                // Serialize double clicks on the original shortcut until the updated app owns the player mutex.
+                for(int i=0;i<200 && !next.HasExited;i++){
+                    if(Mutex.TryOpenExisting(player,out var opened)){opened.Dispose();return true;}
+                    Thread.Sleep(50);
+                }
+                return !next.HasExited;
+            }))return null;
+            var instance=new Mutex(true,player,out var first);
+            if(first)return instance;
+            instance.Dispose();reopen.Set();return null;
+        }finally{if(!staged)startup.ReleaseMutex();}
+    }
     [STAThread] static void Main(string[] args) {
+        if(!ReleaseUpdater.WaitForPrevious(args))return;
         if(args.Length>0 && args[0].StartsWith("chrome-extension://",StringComparison.Ordinal)){
             return;
         }
         using var reopen=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\LinkwavePlayerOpen");
-        using var instance=new Mutex(true,@"Local\LinkwavePlayer",out var first);
-        if(!first){reopen.Set();return;}
+        using var instance=OpenInstance(reopen,args is ["--start-release"]);
+        if(instance==null)return;
         var app=new Application { ShutdownMode=ShutdownMode.OnMainWindowClose };
         var host=new Host(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Linkwave"));
         app.MainWindow=host;
@@ -69,6 +91,7 @@ class Host : Window
     readonly CaptionTranslation translator;
     readonly PlayerTray tray;
     bool exiting;
+    bool restartingForUpdate;
     const string Origin="https://app.linkwave.example";
     public Host(string dataDirectory) {
         data=dataDirectory;
@@ -231,6 +254,16 @@ class Host : Window
         string S(string name)=>a.TryGetProperty(name,out var v)?v.GetString()??"":"";
         double N(string name)=>a.GetProperty(name).GetDouble();
         switch(S("cmd")){
+            case "updateStarted":Program.Updates.ConfirmStartup();return ReleaseUpdater.Current.ToString();
+            case "checkUpdate":return await Program.Updates.Prepare(a.TryGetProperty("manual",out var manualUpdate) && manualUpdate.GetBoolean(),token);
+            case "restartUpdate":
+                if(restartingForUpdate)return true;
+                if(!Program.Updates.Ready)throw new IOException("준비된 업데이트가 없습니다.");
+                if(exportTask is {IsCompleted:false} || analysis!=null || translation!=null || lyricSearches.Count>0 || refreshResults.Count>0 || musicDownload!=null)return false;
+                ReleaseUpdater.StartRestartHelper();
+                restartingForUpdate=true;
+                _=Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,new Action(ExitPlayer));
+                return true;
             case "trayState":{
                 bool playing=a.GetProperty("playing").GetBoolean(),hasTracks=a.GetProperty("hasTracks").GetBoolean(),random=a.GetProperty("shuffle").GetBoolean();
                 int repeat=(int)N("repeat"),volume=(int)N("volume");
@@ -359,6 +392,18 @@ class Host : Window
             case "hasTranslationKey":return translator.HasKey;
             case "koreanOriginalForCaption":
                 return await translator.KoreanOriginalForCaption(S("id"),S("title"),a.GetProperty("track").Deserialize<Captions.SavedTrack>()!,token);
+            case "readKoreanScreen":
+                using(var read=CancellationTokenSource.CreateLinkedTokenSource(token)){
+                    if(analysis is {IsCancellationRequested:false})throw new IOException("진행 중인 자막 분석이 끝난 후 다시 시도하세요.");
+                    analysis=read;
+                    try{return await translator.ReadKoreanScreen(S("id"),message=>{
+                        if(!read.IsCancellationRequested){
+                            if(a.TryGetProperty("generation",out var generation))Send(new {eventName="captionProgress",id=S("id"),generation=generation.GetInt32(),message});
+                            else Send(new {eventName="screenProgress",id=S("id"),message});
+                        }
+                    },read.Token);}
+                    finally{if(analysis==read)analysis=null;}
+                }
             case "cleanWikiCandidate":
                 return CaptionTranslation.CleanWikiCandidate(a.GetProperty("item").Deserialize<CaptionTranslation.Generated>()!);
             case "alignCachedKorean":

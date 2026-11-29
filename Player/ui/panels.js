@@ -4,6 +4,7 @@ const translationSettings=()=>({enabled:true,model:'gpt-5-mini',effort:'medium',
 let translationInfo=null;
 let refreshCandidatePicker=null;
 let searchPreview=null;
+let screenProgress=null;
 let researchSerial=0,activeGenerated=null,researchPanel=null;
 const researchJobs=new Map();
 function renderResearch(job){
@@ -30,10 +31,10 @@ async function researchLyrics(track,old,previous,settings){
  const request={...settings,model:old.candidate?.model||config.model,effort:old.candidate?.effort||config.effort};
  const job={id,ticket,request,selection:s.lyrics[id],message:'저장된 가사를 유지하고 새 후보를 찾는 중…'};
  researchJobs.set(id,job);renderResearch(job);
- let keepYoutube=previous?.kind==='youtube'||previous?.kind==='youtubeTrack';
+ let keepYoutube=!!old.screenKorean||previous?.kind==='youtube'||previous?.kind==='youtubeTrack';
  let refreshedKorean=null;
  try{
-  if(!old.candidate && !old.local){
+  if(!old.candidate && !old.local && !old.screenKorean){
    let youtube;
    try{youtube=await native('caption',{id,language:old.lang||'',automatic:!!old.auto,refresh:true,refreshId:ticket,languageHint:youtubeLanguageHint(track.title)});}
    catch(e){if(old.lang||e.message==='취소됨')throw e;}
@@ -113,6 +114,8 @@ bind('readPlainLyrics',async()=>{
 });
 async function settings(){
  const startup=select([['on','켬'],['off','끔']],s.showLyricsOnStartup===false?'off':'on');
+ const scanKorean=select([['on','켬'],['off','끔']],s.scanKorean===false?'off':'on');
+ const autoUpdate=select([['on','켬'],['off','끔']],s.autoUpdate===false?'off':'on');
  const key=input(s.key,'password');key.autocomplete='off';
  const translation=translationSettings();
  const aiKey=input('','password');aiKey.autocomplete='new-password';
@@ -243,11 +246,19 @@ async function settings(){
     for(const entry of sections){
      entry.panel.hidden=entry.panel!==panel;entry.button.setAttribute('aria-pressed',entry.panel===panel);
     }
-    preview.hidden=panel===accountPage;
+    preview.hidden=panel===accountPage || panel===updatePage;
    };
    return panel;
   }
-  const windowPage=section('가사창'),appearance=section('글자·색상'),layout=section('줄·스크롤'),accountPage=section('검색·번역');
+  const windowPage=section('가사창'),appearance=section('글자·색상'),layout=section('줄·스크롤'),accountPage=section('검색·번역'),updatePage=section('업데이트');
+  const updateNow=el('button','새 버전 확인 후 자동 재시작'),updateInfo=el('p',updateStatus);
+  field(updatePage,'새 버전 자동 다운로드 및 재시작',autoUpdate);
+  updatePage.append(updateNow,updateInfo);
+  if(updateCheck)void updateCheck.then(message=>updateInfo.textContent=message);
+  updateNow.onclick=async()=>{
+   updateNow.disabled=true;const work=checkPlayerUpdate(true);updateInfo.textContent=updateStatus;
+   try{updateInfo.textContent=await work;}finally{updateNow.disabled=false;}
+  };
   field(windowPage,'실행 시 가사창 열기',startup);field(windowPage,'가사 표시 언어',languages);
   field(windowPage,'가사창 배경',backdrop);field(windowPage,'배경 불투명도',alpha);
   alpha.parentElement.append(alphaValue);
@@ -263,6 +274,7 @@ async function settings(){
   field(accountPage,'가사 검색·번역 연결',provider);accountPage.append(accountBox);
   field(accountPage,'OpenAI API 키',aiKey);keyField=aiKey.parentElement;
   field(accountPage,'한국어 자막이 없는 곡',enabled);field(accountPage,'번역 모델',model);field(accountPage,'추론 강도',effort);
+  field(accountPage,'한국어 곡에 외국어 자막만 있으면 영상 한글 분석',scanKorean);
   field(accountPage,'YouTube Data API 키 (선택 · 비워 두면 공개 목록 직접 가져오기)',key);
   showAccount();void syncModels();
   sections[0].button.onclick();
@@ -273,6 +285,9 @@ async function settings(){
   if(provider.value==='api'&&aiKey.value.trim())await native('setTranslationKey',{key:aiKey.value.trim()});
   s.translation=next;
   s.showLyricsOnStartup=startup.value==='on';
+  s.scanKorean=scanKorean.value==='on';
+  if(s.autoUpdate===false && autoUpdate.value==='on')void checkPlayerUpdate();
+  s.autoUpdate=autoUpdate.value==='on';
   const outlines={autoCaptionColor:colorMode.value==='auto',outlineWidth:widthOf(outlineWidth),outlineColor:outlineColor.value};
   const motion={introInfo:introInfo.value==='on',scrollMotion:scrollMotion.value==='on',scrollAdjustMs:Math.max(-500,Math.min(500,Math.round(Number(scrollMs.value)||0)))};
   const rowCount=value=>value==='all'?'all':Number(value);
@@ -381,6 +396,14 @@ async function loadLyrics(id,updatedTrack=null,selectedLyrics=null){
  native('stopTranslation').catch(()=>{});showTranslationInfo(id,src?.disabled?'자막 꺼짐':'자막 로딩 중');
  if(src?.disabled)return;
  try{
+ if(src?.screenKorean){
+  const saved=await lyricSnapshot(id,src);
+  if(g!==lyricGen || current!==id)return;
+  if(!saved?.cues?.length)throw Error('저장된 화면 한글 가사를 찾을 수 없습니다. 자막 선택에서 다시 분석하세요.');
+  cues=saved.cues;lastLines='';await updateLyrics();
+  if(g===lyricGen)showTranslationInfo(id,saved.message);
+  return;
+ }
  if(pcSongNames[id] && (src?.signaling || src?.signalingPc || !updatedTrack && !selectedLyrics && !src?.candidate && !src?.local && !src?.lang && !src?.screenOriginal)){
   let rows;
   if(src?.signalingPc){await native('prepareSignaling',{id});rows=[{signaling:true}];}
@@ -542,7 +565,8 @@ async function loadLyrics(id,updatedTrack=null,selectedLyrics=null){
  }
  const cached=!checkCompanion&&!updatedTrack&&!snapshot?.track&&(automatic||snapshot?.kind==='generated')?await native('cachedGeneratedLyrics',{...request,anyModel:true}):null;
  if(g!==lyricGen||current!==id)return;
- if(cached){
+ const emptyHistory=Array.isArray(cached?.choices) && !cached.choices.length && !cached.searching;
+ if(cached && !(automatic && !snapshot && emptyHistory)){
   request.model=cached.savedModel||request.model;request.effort=cached.savedEffort||request.effort;
   activeGenerated={id,g,apply:applyGenerated};
   await applyGenerated(cached);
@@ -571,6 +595,7 @@ async function loadLyrics(id,updatedTrack=null,selectedLyrics=null){
  if(!track && automatic){
   await lyricSnapshot(id,src,{kind:'generated',model:request.model,effort:request.effort});
   if(g!==lyricGen)return;
+  if(emptyHistory){showTranslationInfo(id,'검색 완료 · 일치하는 가사 없음');return;}
   searchProgress(id,'외부 가사 확인 중');
   let generated,latest=cached;
   const receive=(data)=>{
@@ -611,7 +636,30 @@ async function loadLyrics(id,updatedTrack=null,selectedLyrics=null){
   if(koreanAudio){
    lastLines='';await updateLyrics();
    if(g!==lyricGen||current!==id)return;
-   const message='한국어 음원 · '+track.label+' 자막 표시'+(verified?.plain?.length?' · 한국어 원문은 가사 보기에서 확인':'');
+   let hint='자막 선택에서 영상 속 한글 가사 읽기';
+   if(s.scanKorean!==false && cues.length){
+    const base=cues;
+    showTranslationInfo(id,track.label+' 자막 표시 중 · 영상 속 한글 확인 중');
+    try{
+     const rows=await native('readKoreanScreen',{id,generation:g});
+     if(g!==lyricGen||current!==id)return;
+     if(rows?.length){
+      const message='영상 속 한국어 가사 · '+rows.length+'개 구간';
+      await lyricSnapshot(id,{screenKorean:true},{kind:'screenKorean',message,cues:rows,originalLanguage:'ko'});
+      if(g!==lyricGen||current!==id)return;
+      const covered=base.filter(c=>rows.some(r=>Math.min(r.end,c.end)-Math.max(r.start,c.start)>=Math.min(.5,(c.end-c.start)/2))).length;
+      if(covered>=Math.ceil(base.length*.6)){
+       cues=rows;lastLines='';await updateLyrics();
+       if(g!==lyricGen||current!==id)return;
+       await lyricSnapshot(id,src,{kind:'youtube',originalLanguage:'ko',checkedCompanion:true,checkedCatalog:true,message,cues:rows});
+       if(g===lyricGen && current===id)showTranslationInfo(id,message);
+       return;
+      }
+      hint='자막 선택에 한글 '+rows.length+'개 구간 저장됨';
+     }
+    }catch(e){if(g!==lyricGen||current!==id)return;hint='화면 분석 · '+e.message;}
+   }
+   const message='한국어 음원 · '+track.label+' 자막 표시 · '+hint+(verified?.plain?.length?' · 가사 보기에서 한국어 원문 확인':'');
    await lyricSnapshot(id,src,{kind:'youtube',cues,message,page:verified?.page,plain:verified?.plain,originalLanguage:'ko',checkedCatalog:true,checkedCompanion:true});
    showTranslationInfo(id,message,verified?.page,verified?.plain);return;
   }
@@ -792,8 +840,10 @@ async function captionPanel(track=choice()){
  if(id===ppppVideo)options.unshift(['pppp','PPPP 전용 자막 · 일본어 + 한국어 구절 강조']);
  if(id===loopRoomVideo)options.unshift(['loopRoom','루프 더 룸 전용 자막 · 원곡 일본어 + 등록 한국어 색상']);
  if(pcSongNames[id])options.unshift(['signaling',pcSongNames[id]+' · 일본어 + 한국어 줄 자막'],['signalingPc',pcSongNames[id]+' · PC 원본 배치']);
- if(!old.pppp && (old.lang||old.local))options.unshift(['keep',old.name||'직접 선택한 자막']);
- const picks=select(options,old.disabled?'clear':old.signalingPc?'signalingPc':old.signaling?'signaling':old.loopRoom?'loopRoom':old.pppp?'pppp':(old.lang||old.local?'keep':'default'));
+ if(!old.pppp && (old.lang||old.local||old.screenKorean))options.unshift(['keep',old.name||'직접 선택한 자막']);
+ const savedScreen=old.screenKorean?previous:await lyricSnapshot(id,{screenKorean:true});
+ if(savedScreen?.kind==='screenKorean' && !old.screenKorean)options.push(['koreanScreen','영상 속 한국어 가사 · 저장됨']);
+ const picks=select(options,old.disabled?'clear':old.signalingPc?'signalingPc':old.signaling?'signaling':old.loopRoom?'loopRoom':old.pppp?'pppp':(old.lang||old.local||old.screenKorean?'keep':'default'));
  const analyze=el('button','분석 후 적용');
  const reinforce=el('button','영상·음성 보강 분석');
  const missing=el('button','남은 자막 찾기');
@@ -851,6 +901,28 @@ async function captionPanel(track=choice()){
  updateAnalyze();
  const remote=el('button','YouTube 자막 불러오기'),local=el('button','LRC · SRT · VTT 파일 선택'),status=el('p');let tracks=[],file;
  const screen=el('button','원어 가사 검색해서 한국어 자막에 추가'),screenLanguage=el('select');
+ const readKorean=el('button','영상 속 한글 가사 읽기');
+ let screenSheet=savedScreen?.kind==='screenKorean'?savedScreen:null;
+ const reportScreen=data=>{if(!closed && data.id===id)status.textContent=data.message;};
+ readKorean.onclick=async()=>{
+  if(analyzing || researchJobs.has(id))return;
+  analyzing=true;screenProgress=reportScreen;
+  const controls=[readKorean,screen,screenLanguage,analyze,reinforce,missing,retranslate,research,remote,local,picks,$('accept')];
+  for(const c of controls)c.disabled=true;
+  try{
+   status.textContent='영상 속 한글 가사를 확인하는 중…';
+   const rows=await native('readKoreanScreen',{id});
+   if(closed)return;
+   if(!rows?.length)throw Error('연속된 화면에서 일치하는 한글 가사를 찾지 못했습니다.');
+   const message='영상 속 한국어 가사 · '+rows.length+'개 구간';
+   screenSheet={kind:'screenKorean',originalLanguage:'ko',message,cues:rows};
+   let option=picks.querySelector('[value="koreanScreen"]');
+   if(!option){option=el('option');option.value='koreanScreen';picks.append(option);}
+   option.textContent=message;picks.value='koreanScreen';captureSelection();
+   status.textContent=message+' · 미리보기\n'+rows.slice(0,3).map(c=>c.text).join('\n')+'\n적용을 누르면 이 곡에 저장됩니다.';
+  }catch(e){if(!closed)status.textContent=e.message;}
+  finally{if(screenProgress===reportScreen)screenProgress=null;analyzing=false;if(!closed)for(const c of controls)c.disabled=false;}
+ };
  let screenResult=null;
  for(const [code,label] of [['ja','일본어'],['en','영어'],['ko','한국어']]){
   const option=el('option',label);option.value=code;screenLanguage.append(option);
@@ -962,9 +1034,10 @@ async function captionPanel(track=choice()){
   const info=el('p');info.id='translationStatus';info.dataset.id=id;
   b.append(el('p',trackName(track)),info,research,remote,local,status);
   if(translationInfo?.id===id)showTranslationInfo(id,translationInfo.message,translationInfo.page,translationInfo.plain,translationInfo.original);
-  field(b,'연결할 자막',picks);b.append(analyze,reinforce,missing,retranslate);field(b,'검색할 원어',screenLanguage);b.append(screen);field(b,'가사 싱크 보정 (초, +값은 일찍 표시)',off);
+  field(b,'연결할 자막',picks);b.append(analyze,reinforce,missing,retranslate,readKorean);field(b,'검색할 원어',screenLanguage);b.append(screen);field(b,'가사 싱크 보정 (초, +값은 일찍 표시)',off);
  },'적용');}finally{
   closed=true;
+  if(screenProgress===reportScreen)screenProgress=null;
   if(researchPanel===updateResearch)researchPanel=null;
   if(analyzing)native('cancelLyricAnalysis').catch(()=>{});
   $('accept').disabled=false;if(refreshCandidatePicker===fillCandidates)refreshCandidatePicker=null;
@@ -988,6 +1061,9 @@ async function captionPanel(track=choice()){
  }else if(picks.value==='youtube'){
   const youtube=await native('caption',{id,language:'',automatic:false,refresh:true,languageHint:youtubeLanguageHint(track.title)});
   value={};if(youtube)await lyricSnapshot(id,value,{kind:'youtubeTrack',track:youtube});
+ }else if(picks.value==='koreanScreen' && screenSheet){
+  value={screenKorean:true,name:'영상 속 한국어 가사'};
+  await lyricSnapshot(id,value,screenSheet);
  }else if(picks.value==='screen' && screenResult){
   await native('saveOriginalPair',screenResult.cache);
   value=screenResult.value;await lyricSnapshot(id,value,screenResult.snapshot);

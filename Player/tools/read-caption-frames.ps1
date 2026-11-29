@@ -37,7 +37,9 @@ foreach($file in [IO.Directory]::EnumerateFiles($Folder,'ocr-*.jpg') | Sort-Obje
             if(!$line.Words.Count){continue}
             $rect=$line.Words[0].BoundingRect
             $center=($bounds.Y+@($rect.Y)[0]+(@($rect.Height)[0]/2.0))/$decoder.PixelHeight
-            @{text=$line.Text;y=[Math]::Round($center,3)}
+            $boxes=@($line.Words.BoundingRect)
+            $middle=(@($boxes.X)[0]+@($boxes.X)[-1]+@($boxes.Width)[-1])/2.0/$decoder.PixelWidth
+            @{text=$line.Text;y=[Math]::Round($center,3);x=[Math]::Round($middle,3)}
           }
           $bitmap.Dispose();$bitmap=$null
         })

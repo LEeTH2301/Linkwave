@@ -4,6 +4,24 @@ const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 
+test('verified update saves the playhead before automatic restart and restores it once',async()=>{
+ const values=new Map(),elements=new Map();let updated=false,finish;
+ const restarted=new Promise(resolve=>finish=resolve);
+ const ctx=vm.createContext({document:{getElementById(id){if(!elements.has(id))elements.set(id,{});return elements.get(id);}},
+  chrome:{webview:{addEventListener(){}}},addEventListener(){},notice(){},
+  database:{transaction(){const tx={objectStore:()=>({put:(v,k)=>values.set(k,v),get:k=>({result:values.get(k)}),delete:k=>values.delete(k)})};
+   queueMicrotask(()=>tx.oncomplete());return tx;}},
+  host:async cmd=>{if(cmd==='checkUpdate')return {message:'checked',ready:updated};assert.equal(cmd,'restartUpdate');
+   assert.equal(values.get('resumeAfterUpdate').time,48.5);finish();return true;}});
+ const run=code=>vm.runInContext(code,ctx);
+ for(const name of ['core','stream','app'])run(fs.readFileSync(path.join(__dirname,'../Player/ui',name+'.js'),'utf8'));
+ run("db=database;s={};current='song';pos=48.5;playing=true;native=host;notice=()=>{}");
+ await run('checkPlayerUpdate()');assert.equal(values.size,0);
+ updated=true;await run('checkPlayerUpdate()');await restarted;
+ const saved=await run("updatePlayback('restore')");assert.equal(saved.id,'song');assert.equal(saved.playing,true);
+ assert.equal(await run("updatePlayback('restore')"),undefined);
+});
+
 test('Music accepts both official offline playback routes only after selecting the matching saved row',()=>{
  const script=fs.readFileSync(path.join(__dirname,'../Player/music-offline.js'),'utf8');
  const id='0HrdRGuF2Y8',media={duration:225};

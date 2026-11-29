@@ -11,6 +11,7 @@ chrome.webview.addEventListener('message',({data})=>{
  if(data.eventName==='lyricsDismissed'){if(visibleLyrics)guard(()=>showLyricsWindow(false));return;}
  if(data.eventName==='lyricCandidates'){if(data.id===current&&data.generation===lyricGen)guard(()=>searchPreview?.(data));return;}
  if(data.eventName==='captionProgress'){if(data.id===current&&data.generation===lyricGen)searchProgress(data.id,data.message);return;}
+ if(data.eventName==='screenProgress'){screenProgress?.(data);return;}
  if(data.eventName==='audioCache'){setCacheState(data.id,data.state);return;}
  if(data.eventName==='musicOfflineProgress'){offlineProgress(data);return;}
  if(data.eventName==='progress'){$('jobText').textContent=data.line;return;}
@@ -248,11 +249,62 @@ const fresh=()=>({
 const library=()=>s.lists.find(l=>l.id===s.active)||s.lists[0];
 const item=id=>library().items.find(x=>x.id===id);
 const choice=()=>{if(!item(selected))throw Error('먼저 목록에서 곡을 선택하세요.');return item(selected);};
+let updateStatus='업데이트 대기 중',updateCheck=null,restartQueued=false,manualUpdate=false;
+function updatePlayback(action){
+ return new Promise((resolve,reject)=>{
+  const tx=db.transaction('settings','readwrite'),store=tx.objectStore('settings');
+  let read;
+  if(action==='save'){
+   store.put(s,'library');
+   store.put(current?{id:current,time:pos,playing,music:!!musicView}:null,'resumeAfterUpdate');
+  }else{
+   if(action==='restore')read=store.get('resumeAfterUpdate');
+   store.delete('resumeAfterUpdate');
+  }
+  tx.oncomplete=()=>resolve(read?.result);tx.onabort=()=>reject(tx.error||Error('재생 상태 저장 실패'));
+ });
+}
+async function restartForUpdate(){
+ if(restartQueued)return;
+ restartQueued=true;
+ try{
+  for(;;){
+   if(!manualUpdate && s.autoUpdate===false)return;
+   const modal=$('modal');
+   if(!busyAdd && !exporting && (!modal.open || manualUpdate && $('modalTitle').textContent==='플레이어 설정')){
+    // Wait for this transaction and earlier playlist/lyric writes before the native host exits.
+    await updatePlayback('save');
+    if(await native('restartUpdate'))return;
+    await updatePlayback('clear');
+   }
+   await new Promise(resolve=>setTimeout(resolve,3000));
+  }
+ }catch(e){await updatePlayback('clear').catch(()=>{});updateStatus='자동 재시작 실패 · '+e.message;notice(updateStatus);}
+ finally{restartQueued=false;manualUpdate=false;}
+}
+function checkPlayerUpdate(manual=false){
+ if(manual)manualUpdate=true;
+ if(!updateCheck){
+  updateStatus='공식 릴리스 확인 중 · 새 버전이 있으면 다운로드합니다.';
+  updateCheck=native('checkUpdate',{manual}).then(result=>{
+   updateStatus=result.message;
+   if(result.ready){notice(updateStatus);void restartForUpdate();}else manualUpdate=false;
+   return updateStatus;
+  }).catch(e=>{manualUpdate=false;return updateStatus='업데이트 확인 실패 · '+e.message;}).finally(()=>{updateCheck=null;});
+ }
+ return updateCheck;
+}
 async function init(){
  db=await new Promise((resolve,reject)=>{const r=indexedDB.open('linkwave',1);r.onupgradeneeded=()=>r.result.createObjectStore('settings');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
  s=await new Promise((resolve,reject)=>{const r=db.transaction('settings').objectStore('settings').get('library');r.onsuccess=()=>resolve(r.result||fresh());r.onerror=()=>reject(r.error);});
+ const resume=await updatePlayback('restore');
  s.active=library().id;for(const l of s.lists)for(const track of l.items){if(Date.now()-(track.fetched||0)>30*86400000){track.title=track.id;track.fetched=0;}}
  displayVolume();save();render();
+ void native('updateStarted').then(version=>{
+  updateStatus='현재 v'+version;
+  if(s.autoUpdate!==false)void checkPlayerUpdate();
+  setInterval(()=>{if(s.autoUpdate!==false)void checkPlayerUpdate();},12*60*60*1000);
+ }).catch(()=>{});
  if(s.showLyricsOnStartup!==false)await showLyricsWindow(true);
  void native('cachedThumbnails').then(ids=>{
   for(const id of ids||[])thumbnailCovers.add(id);
@@ -266,11 +318,12 @@ async function init(){
  void drainOfflineTracks();
  diskQueue.enqueue(s.lists.flatMap(list=>list.items.map(track=>track.id)));
  render();
+ if(resume && !current && item(resume.id))await start(resume.id,Math.max(0,Number(resume.time)||0),!!resume.playing,false,false,!!resume.music);
 }
 function save(){const tx=db.transaction('settings','readwrite');tx.objectStore('settings').put(s,'library');tx.onerror=()=>notice('목록 저장 실패 · 저장 공간을 확인하세요.');}
 function lyricSnapshot(id,selection,value){
  const pin=selection?.candidate;
- const key=JSON.stringify(selection?.loopRoom?['loopRoom',id]:selection?.catalogLanguage?['catalog',id,selection.catalogLanguage,selection.screenBase]:selection?.screenOriginal?['screen',id,selection.screenOriginal,selection.screenBase]:pin?['candidate',id,pin.model,pin.effort,pin.page]:['captions',id,selection?.lang||'',!!selection?.auto]);
+ const key=JSON.stringify(selection?.screenKorean?['screenKorean',id]:selection?.loopRoom?['loopRoom',id]:selection?.catalogLanguage?['catalog',id,selection.catalogLanguage,selection.screenBase]:selection?.screenOriginal?['screen',id,selection.screenOriginal,selection.screenBase]:pin?['candidate',id,pin.model,pin.effort,pin.page]:['captions',id,selection?.lang||'',!!selection?.auto]);
  return new Promise((resolve,reject)=>{
   const tx=db.transaction('settings',value===undefined?'readonly':'readwrite'),store=tx.objectStore('settings');
   const req=value===undefined?store.get(key):store.put(value,key);

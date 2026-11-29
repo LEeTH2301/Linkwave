@@ -125,7 +125,7 @@ internal sealed partial class CaptionTranslation
         }
         return best;
     }
-    static Cue[] CaptionTimes(string text){
+    internal static Cue[] CaptionTimes(string text){
         if(!text.TrimStart().StartsWith('{')){
             var chunks=Regex.Matches(text,@"(?m)^(?<a>(?:\d+:)?\d{2}:\d{2}\.\d{3})\s*-->\s*(?<b>(?:\d+:)?\d{2}:\d{2}\.\d{3})[^\r\n]*\r?\n(?<words>[^\r\n]+(?:\r?\n[^\r\n]+)*)");
             static double Seconds(string stamp)=>stamp.Split(':').Aggregate(0d,(s,n)=>60*s+double.Parse(n,System.Globalization.CultureInfo.InvariantCulture));
