@@ -9,6 +9,8 @@ const track=()=>list().tracks.find(t=>t.id===state.current);
 const visited=new Set(),audio=$('audio');
 let player,playerReady,resolvePlayer,rejectPlayer,ytTimer,ytReady=false,mediaId=null,audioUrl=null;
 let generation=0,lyricGeneration=0,lines=[],activeLine=-1,menuId=null,searching=false;
+let currentSheet=null,translationJob=null;
+function chatStatus(message){$('chatStatus').textContent=message;}
 function notify(message){$('status').textContent=message;}
 function save(){try{localStorage.setItem('library.v1',JSON.stringify(state));}catch{notify('재생목록을 저장할 수 없습니다. 기기 저장 공간을 확인하세요.');}}
 function click(id,fn){$(id).onclick=()=>Promise.resolve().then(fn).catch(e=>notify(e.message));}
@@ -182,11 +184,33 @@ audio.onpause=()=>{if(track()?.local)$('play').textContent='재생';};
 audio.onloadedmetadata=()=>{const t=track();if(t?.local && Number.isFinite(audio.duration)){t.duration=audio.duration;save();}};
 audio.onended=()=>{if(track()?.local)advance(1,true).catch(e=>notify(e.message));};
 function showLines(sheet){
- activeLine=-1;lines=sheet?parseCues(sheet.text):[];$('source').textContent=sheet?.source||'';
- $('lyrics').replaceChildren(...lines.map(c=>{
-  const b=textNode('button',[c.originalText,c.text].filter(Boolean).join('\n'));b.className='line';
+ currentSheet=sheet;activeLine=-1;lines=sheet?parseCues(sheet.text):[];
+ $('source').textContent=[sheet?.source,sheet?.chat && '한국어 번역 · '+sheet.chat.model].filter(Boolean).join(' · ');
+ $('translate').hidden=!translatableRows(lines).length;
+ $('translate').textContent=sheet?.chat?'다시 번역하기':'한국어로 번역';
+ $('lyrics').replaceChildren(...lines.map((c,index)=>{
+  const b=textNode('button',[c.originalText,c.text,sheet.chat?.korean?.[index]].filter(Boolean).join('\n'));b.className='line';
   b.onclick=()=>{if(!mediaId){notify('먼저 이 곡을 재생하세요.');return;}if(track()?.local)audio.currentTime=c.start;else if(ytReady)player.seekTo(c.start,true);};return b;
  }));
+}
+function translationPayload(){
+ const item=track(),rows=translatableRows(lines);
+ if(!item||!currentSheet||!rows.length||searching){chatStatus('시간 가사를 먼저 선택하세요.');return null;}
+ translationJob={ticket:newId(),generation:lyricGeneration,item:item.id,sheet:currentSheet,rows};
+ return {ticket:translationJob.ticket,title:item.title,rows};
+}
+function translationIsCurrent(ticket){
+ return translationJob?.ticket===ticket && translationJob.generation===lyricGeneration && currentSheet===translationJob.sheet && track()?.id===translationJob.item;
+}
+async function applyChatTranslation(ticket,returned,model){
+ const job=translationJob;if(!job||job.ticket!==ticket)return;
+ try{
+  const next=translatedSheet(job.sheet,job.rows,returned,model);
+  if(!next)throw Error('번역 줄이 일치하지 않아 기존 가사를 유지했습니다.');
+  if(!await saveTranslation('lyrics:'+job.item,job.sheet,next))throw Error('선택한 자막이 변경되어 번역을 적용하지 않았습니다.');
+  if(track()?.id===job.item && currentSheet?.text===job.sheet.text && currentSheet?.source===job.sheet.source)showLines(next);
+  chatStatus(job.rows.length+'줄의 한국어 번역을 저장했습니다.');
+ }catch(e){chatStatus(e.message);}
 }
 async function loadLyrics(item){
  const l=++lyricGeneration;searching=false;controls();showLines(null);

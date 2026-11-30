@@ -49,6 +49,37 @@ function chooseLyrics(records,title,artist,duration){
  return pool.slice().sort((a,b)=>Math.abs(a.duration-duration)-Math.abs(b.duration-duration))[0]||null;
 }
 let storagePromise;
+function translatableRows(cues){
+ return cues.flatMap((cue,index)=>{
+  const text=cue.text.trim();
+  return !cue.originalText && !/[가-힣ㄱ-ㅎㅏ-ㅣ]/u.test(text) && /\p{L}/u.test(text)?[{index,text}]:[];
+ });
+}
+function translatedSheet(sheet,expected,returned,model){
+ if(!Array.isArray(returned)||!expected.length||returned.length!==expected.length)return null;
+ const korean={};
+ for(let i=0;i<expected.length;i++){
+  const row=returned[i];
+  if(row?.index!==expected[i].index||typeof row.text!=='string'||!row.text.trim())return null;
+  korean[row.index]=row.text.trim();
+ }
+ return {...sheet,chat:{model,korean}};
+}
+// Compare inside one write transaction. A late response must never replace new lyrics.
+async function saveTranslation(key,previous,next){
+ const db=await database();
+ return new Promise((resolve,reject)=>{
+  const tx=db.transaction('media','readwrite'),store=tx.objectStore('media');
+  let applied=false;const read=store.get(key);
+  read.onsuccess=()=>{
+   const current=read.result;
+   if(current && current.text===previous.text && current.source===previous.source && JSON.stringify(current.chat)===JSON.stringify(previous.chat)){
+    store.put(next,key);applied=true;
+   }
+  };
+  tx.oncomplete=()=>resolve(applied);tx.onabort=()=>reject(tx.error||Error('번역을 저장할 수 없습니다.'));
+ });
+}
 function database(){
  if(!storagePromise)storagePromise=new Promise((resolve,reject)=>{
   const r=indexedDB.open('linkwave-mobile',1);

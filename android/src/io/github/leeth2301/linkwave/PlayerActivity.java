@@ -26,6 +26,7 @@ public final class PlayerActivity extends Activity {
     private boolean ready;
     private String pendingLink;
     private String base;
+    private ChatControls chat;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -38,6 +39,7 @@ public final class PlayerActivity extends Activity {
             return insets.consumeSystemWindowInsets();
         });
         web=new WebView(this);
+        chat=new ChatControls(this,web);
         layout.addView(web); setContentView(layout);
         WebSettings settings=web.getSettings();
         settings.setJavaScriptEnabled(true); settings.setDomStorageEnabled(true);
@@ -63,6 +65,10 @@ public final class PlayerActivity extends Activity {
             }
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){
                 if(!r.isForMainFrame())return !"https".equals(r.getUrl().getScheme()) && !"about".equals(r.getUrl().getScheme());
+                if(r.hasGesture() && ready && base.equals(v.getUrl())){
+                    if((base+"chat-account").equals(r.getUrl().toString())){chat.settings();return true;}
+                    if((base+"chat-translate").equals(r.getUrl().toString())){chat.translate();return true;}
+                }
                 if(r.hasGesture() && (base+"pip").equals(r.getUrl().toString())){
                     if(!getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
                             || !enterPictureInPictureMode(new PictureInPictureParams.Builder().setAspectRatio(new Rational(16,9)).build()))
@@ -125,6 +131,7 @@ public final class PlayerActivity extends Activity {
     @Override public void onBackPressed(){if(fullscreen!=null)exitFullscreen();else super.onBackPressed();}
     @Override protected void onStop(){super.onStop();if(!isInPictureInPictureMode())web.evaluateJavascript("window.pausePlayback && pausePlayback()",null);}
     @Override protected void onDestroy(){
+        chat.close();
         if(chooser!=null)chooser.onReceiveValue(null);
         layout.removeView(web);web.destroy();super.onDestroy();
     }

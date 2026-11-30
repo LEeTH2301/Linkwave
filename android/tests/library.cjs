@@ -2,6 +2,18 @@ const test=require('node:test'),assert=require('node:assert/strict'),vm=require(
 const lib=vm.createContext({URL});
 for(const f of ['../../Player/ui/core.js','../assets/library.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,f),'utf8'),lib);
 const q=[{id:'a'},{id:'b'},{id:'c'}];
+test('translation keeps the original cues, timing and existing bilingual lyrics',()=>{
+ const sheet={source:'test.lrc',text:'[00:01]青い空\n[00:01]파란 하늘\n[00:03]Another day\n[00:05]기다려\n[00:07]また明日\n[00:09]♪'};
+ const cues=lib.parseCues(sheet.text),rows=lib.translatableRows(cues);
+ assert.deepEqual(Array.from(rows,r=>r.index),[1,3]);
+ const output=[{index:1,text:'또 하루'},{index:3,text:'내일 또 만나'}];
+ const next=lib.translatedSheet(sheet,rows,output,'test-model');
+ assert.equal(next.text,sheet.text);assert.equal(next.chat.korean[3],'내일 또 만나');assert.equal(next.chat.korean[0],undefined);
+ assert.equal(lib.translatedSheet(sheet,rows,output.slice(1),'model'),null);
+ assert.equal(lib.translatedSheet(sheet,rows,output.reverse(),'model'),null);
+ const srt='1\n00:00:01,000 --> 00:00:03,000\nGood morning\n좋은 아침';
+ assert.equal(lib.translatableRows(lib.parseCues(srt)).length,0);
+});
 test('share links, duplicate imports and bilingual timed files',()=>{
  assert.equal(lib.parseLink('https://youtu.be/WLio2du0oWo').id,'WLio2du0oWo');
  assert.equal(lib.parseLink('https://music.youtube.com/playlist?list=PL123').list,'PL123');
