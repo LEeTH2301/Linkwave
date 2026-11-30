@@ -76,30 +76,64 @@ final class PublicMusic {
         if(runs!=null)for(int i=0;i<runs.length();i++){JSONObject run=runs.optJSONObject(i);if(run!=null)b.append(run.optString("text"));}
         return b.toString();
     }
+    private static JSONObject nested(JSONObject obj,String... path){
+        for(String key:path){if(obj==null)return null;obj=obj.optJSONObject(key);}
+        return obj;
+    }
+    private static void collectPage(JSONArray page,String id,JSONArray result,Set<String> next) throws JSONException{
+        for(int i=0;i<page.length();i++){
+            JSONObject entry=page.optJSONObject(i);if(entry==null)continue;
+            JSONObject rich=entry.optJSONObject("richItemRenderer");
+            if(rich!=null && rich.optJSONObject("content")!=null)entry=rich.getJSONObject("content");
+            JSONObject section=entry.optJSONObject("itemSectionRenderer");
+            if(section!=null && section.optJSONArray("contents")!=null){
+                collectPage(section.getJSONArray("contents"),id,result,next);continue;
+            }
+            JSONObject v=entry.optJSONObject("playlistVideoRenderer");
+            if(v!=null && v.optBoolean("isPlayable",true) && v.optString("videoId").matches("[A-Za-z0-9_-]{11}")){
+                result.put(new JSONObject().put("id",v.getString("videoId")).put("title",label(v.optJSONObject("title")))
+                        .put("artist",label(v.optJSONObject("shortBylineText"))).put("duration",v.optInt("lengthSeconds",0)));
+            }
+            JSONObject card=entry.optJSONObject("lockupViewModel");
+            if(card!=null && "LOCKUP_CONTENT_TYPE_VIDEO".equals(card.optString("contentType"))){
+                JSONObject watch=find(nested(card,"rendererContext","commandContext","onTap"),"watchEndpoint");
+                JSONObject meta=nested(card,"metadata","lockupMetadataViewModel");
+                String video=card.optString("contentId");
+                if(watch!=null && id.equals(watch.optString("playlistId")) && video.matches("[A-Za-z0-9_-]{11}") &&
+                        video.equals(watch.optString("videoId")) && meta!=null && meta.optJSONObject("title")!=null){
+                    String artist="";
+                    JSONObject content=nested(meta,"metadata","contentMetadataViewModel");
+                    JSONArray rows=content==null?null:content.optJSONArray("metadataRows");
+                    JSONObject row=rows==null?null:rows.optJSONObject(0);
+                    JSONArray parts=row==null?null:row.optJSONArray("metadataParts");
+                    JSONObject credit=parts==null?null:nested(parts.optJSONObject(0),"text");
+                    if(credit!=null)artist=credit.optString("content");
+                    result.put(new JSONObject().put("id",video).put("title",meta.getJSONObject("title").optString("content",video)).put("artist",artist));
+                }
+            }
+            JSONObject command=find(entry.opt("continuationItemRenderer"),"continuationCommand");
+            if(command!=null && !command.optString("token").isEmpty())next.add(command.getString("token"));
+        }
+    }
     private static JSONArray playlist(String id) throws Exception{
         String html=fetch(YOUTUBE+"/playlist?list="+id+"&hl=en",null);
         Matcher marker=Pattern.compile("(?:var\\s+ytInitialData|window\\[[\"']ytInitialData[\"']\\])\\s*=\\s*").matcher(html);
         if(!marker.find())throw new IOException("유튜브 재생목록을 읽을 수 없습니다. 공개 상태를 확인하세요.");
         JSONObject data=(JSONObject)new JSONTokener(html.substring(marker.end())).nextValue();
         JSONObject listing=find(data.opt("contents"),"playlistVideoListRenderer");
+        if(listing==null)listing=find(data.opt("contents"),"sectionListRenderer");
+        if(listing==null)listing=find(data.opt("contents"),"richGridRenderer");
         if(listing==null)throw new IOException("공개 영상이 있는 재생목록인지 확인하세요.");
         JSONArray page=listing.getJSONArray("contents"),result=new JSONArray();
         Set<String> cursors=new HashSet<>();
         Matcher ver=Pattern.compile("\"INNERTUBE_CLIENT_VERSION\"\\s*:\\s*\"([^\"]+)\"").matcher(html);
         String version=ver.find()?ver.group(1):"";
         while(page!=null){
-            String next="";
-            for(int i=0;i<page.length();i++){
-                JSONObject entry=page.optJSONObject(i);if(entry==null)continue;
-                JSONObject v=entry.optJSONObject("playlistVideoRenderer");
-                if(v!=null && v.optBoolean("isPlayable",true) && v.optString("videoId").matches("[A-Za-z0-9_-]{11}")){
-                    result.put(new JSONObject().put("id",v.getString("videoId")).put("title",label(v.optJSONObject("title")))
-                            .put("artist",label(v.optJSONObject("shortBylineText"))).put("duration",v.optInt("lengthSeconds",0)));
-                }
-                JSONObject command=find(entry.opt("continuationItemRenderer"),"continuationCommand");
-                if(command!=null)next=command.optString("token");
-            }
-            if(next.isEmpty())break;
+            Set<String> tokens=new LinkedHashSet<>();
+            collectPage(page,id,result,tokens);
+            if(tokens.isEmpty())break;
+            if(tokens.size()>1)throw new IOException("재생목록의 다음 페이지를 구분할 수 없습니다.");
+            String next=tokens.iterator().next();
             if(version.isEmpty() || !cursors.add(next))throw new IOException("재생목록의 다음 페이지를 확인할 수 없습니다.");
             JSONObject client=new JSONObject().put("clientName","WEB").put("clientVersion",version).put("hl","en");
             JSONObject body=new JSONObject().put("context",new JSONObject().put("client",client)).put("continuation",next);
