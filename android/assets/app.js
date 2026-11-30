@@ -10,6 +10,8 @@ const visited=new Set(),audio=$('audio');
 let player,playerReady,resolvePlayer,rejectPlayer,ytTimer,ytReady=false,mediaId=null,audioUrl=null;
 let generation=0,lyricGeneration=0,lines=[],activeLine=-1,menuId=null,searching=false;
 let currentSheet=null,translationJob=null;
+let restoringLyrics=false;
+const autoSearched=new Set();
 function chatStatus(message){$('chatStatus').textContent=message;}
 function notify(message){$('status').textContent=message;}
 function save(){try{localStorage.setItem('library.v1',JSON.stringify(state));}catch{notify('재생목록을 저장할 수 없습니다. 기기 저장 공간을 확인하세요.');}}
@@ -20,7 +22,7 @@ function controls(){
  $('repeat').textContent={off:'반복 끔',one:'한 곡 반복',list:'목록 반복'}[state.repeat];
  $('repeat').setAttribute('aria-pressed',String(state.repeat!=='off'));
  for(const key of ['prev','play','next'])$(key).disabled=!list().tracks.length;
- $('search').disabled=!track()||searching;$('file').disabled=!track();
+ $('search').disabled=!track()||searching||restoringLyrics;$('file').disabled=!track();
 }
 function render(){
  $('lists').replaceChildren(...state.lists.map(l=>{const o=textNode('option',l.name);o.value=l.id;return o;}));$('lists').value=state.list;
@@ -148,7 +150,7 @@ function stopMedia(){
  $('empty').hidden=false;$('pip').hidden=true;$('play').textContent='재생';audio.hidden=true;document.body.classList.remove('audio-mode');
 }
 function clearPlayback(){
- generation++;lyricGeneration++;stopMedia();state.current=null;visited.clear();searching=false;showLines(null);notify('');
+ generation++;lyricGeneration++;stopMedia();state.current=null;visited.clear();searching=false;restoringLyrics=false;resetSearchDisplay();showLines(null);notify('');
 }
 async function start(item){
  const g=++generation;stopMedia();state.current=item.id;visited.add(item.id);save();render();loadLyrics(item);
@@ -184,18 +186,21 @@ audio.onpause=()=>{if(track()?.local)$('play').textContent='재생';};
 audio.onloadedmetadata=()=>{const t=track();if(t?.local && Number.isFinite(audio.duration)){t.duration=audio.duration;save();}};
 audio.onended=()=>{if(track()?.local)advance(1,true).catch(e=>notify(e.message));};
 function showLines(sheet){
- currentSheet=sheet;activeLine=-1;lines=sheet?parseCues(sheet.text):[];
- $('source').textContent=[sheet?.source,sheet?.chat && '한국어 번역 · '+sheet.chat.model].filter(Boolean).join(' · ');
+ currentSheet=sheet;activeLine=-1;lines=sheetLines(sheet);
+ $('source').textContent=[sheet?.source,sheet?.format==='plain'&&'시간 정보 없는 가사',sheet?.chat && '한국어 번역 · '+sheet.chat.model].filter(Boolean).join(' · ');
+ $('search').textContent=sheet?'가사 재검색':'가사 검색';
  $('translate').hidden=!translatableRows(lines).length;
  $('translate').textContent=sheet?.chat?'다시 번역하기':'한국어로 번역';
  $('lyrics').replaceChildren(...lines.map((c,index)=>{
-  const b=textNode('button',[c.originalText,c.text,sheet.chat?.korean?.[index]].filter(Boolean).join('\n'));b.className='line';
+  const timed=Number.isFinite(c.start);
+  const b=textNode(timed?'button':'p',[c.originalText,c.text,sheet.chat?.korean?.[index]].filter(Boolean).join('\n'));b.className=timed?'line':'line plain';
+  if(!timed)return b;
   b.onclick=()=>{if(!mediaId){notify('먼저 이 곡을 재생하세요.');return;}if(track()?.local)audio.currentTime=c.start;else if(ytReady)player.seekTo(c.start,true);};return b;
  }));
 }
 function translationPayload(){
  const item=track(),rows=translatableRows(lines);
- if(!item||!currentSheet||!rows.length||searching){chatStatus('시간 가사를 먼저 선택하세요.');return null;}
+ if(!item||!currentSheet||!rows.length||searching){chatStatus('번역할 가사를 먼저 선택하세요.');return null;}
  translationJob={ticket:newId(),generation:lyricGeneration,item:item.id,sheet:currentSheet,rows};
  return {ticket:translationJob.ticket,title:item.title,rows};
 }
@@ -213,43 +218,85 @@ async function applyChatTranslation(ticket,returned,model){
  }catch(e){chatStatus(e.message);}
 }
 async function loadLyrics(item){
- const l=++lyricGeneration;searching=false;controls();showLines(null);
+ const l=++lyricGeneration;searching=false;restoringLyrics=true;controls();showLines(null);resetSearchDisplay();
  const identity=searchIdentity(item);
  $('searchTitle').value=item.lookup?.title||identity.title;$('searchArtist').value=item.lookup?.artist??(item.local?'':identity.artist);
  try{const sheet=await mediaStore('get','lyrics:'+item.id);if(l===lyricGeneration)showLines(sheet);}
  catch{if(l===lyricGeneration)notify('저장한 가사를 읽을 수 없습니다.');}
+ finally{if(l===lyricGeneration){restoringLyrics=false;controls();maybeSearchLyrics();}}
 }
 async function storeSheet(item,sheet,ticket){
  if(ticket!==lyricGeneration)return;
- if(!parseCues(sheet.text).length)throw Error('표시할 시간 가사가 없습니다.');
+ if(!sheetLines(sheet).length)throw Error('표시할 가사가 없습니다.');
+ if(currentSheet?.chat&&currentSheet.text===sheet.text&&currentSheet.format===sheet.format)sheet={...sheet,chat:currentSheet.chat};
  await mediaStore('put','lyrics:'+item.id,sheet);
  if(ticket===lyricGeneration){showLines(sheet);notify('가사를 이 곡에 저장했습니다.');}
 }
-click('search',async()=>{
+function resetSearchDisplay(){
+ $('lyricStatus').textContent='';$('choiceList').replaceChildren();$('lyricChoices').hidden=true;$('lyricChoices').open=false;
+}
+function maybeSearchLyrics(){
+ const item=track();
+ if(item&&!$('lyricPanel').hidden&&!currentSheet&&!restoringLyrics&&!searching&&!autoSearched.has(item.id))void searchLyrics(false);
+}
+function showChoices(item,choices,ticket){
+ if(ticket!==lyricGeneration)return;
+ const box=$('lyricChoices');box.hidden=!choices.length;
+ $('choiceList').replaceChildren(...choices.map(c=>{
+  const b=textNode('button',c.label+' · '+(c.sheet.format==='plain'?'일반 가사':'시간 가사'));
+  b.onclick=async()=>{
+   if(ticket!==lyricGeneration)return;
+   try{await storeSheet(item,c.sheet,ticket);if(ticket===lyricGeneration){box.open=false;$('lyricStatus').textContent='선택한 가사를 저장했습니다.';}}
+   catch(e){if(ticket===lyricGeneration)$('lyricStatus').textContent=e.message;}
+  };return b;
+ }));
+}
+async function searchLyrics(manual){
  const item=track();if(!item||searching)return;
- const ticket=++lyricGeneration;searching=true;controls();notify('시간 가사 검색 중…');
+ const ticket=++lyricGeneration,current=()=>ticket===lyricGeneration&&track()?.id===item.id;
+ const progress=message=>{if(current())$('lyricStatus').textContent=message;};
+ autoSearched.add(item.id);restoringLyrics=false;searching=true;controls();resetSearchDisplay();
  try{
   const title=$('searchTitle').value.trim(),artist=$('searchArtist').value.trim();
   if(!title)throw Error('검색할 곡명을 입력하세요.');
-  item.lookup={title,artist};save();
-  const duration=item.duration||0;
-  let results=await api('lyrics',{title,artist}),hit=chooseLyrics(results,title,artist,duration);
-  if(!hit && artist){results=await api('lyrics',{title});hit=chooseLyrics(results,title,artist,duration);}
-  if(ticket!==lyricGeneration)return;
-  if(!hit){$('searchFields').open=true;throw Error('시간 가사를 찾지 못했습니다. 원제나 가수 이름을 바꿔 검색해 보세요.');}
-  await storeSheet(item,{source:'LRCLIB · '+hit.artistName,text:hit.syncedLyrics},ticket);
- }catch(e){if(ticket===lyricGeneration)notify(e.message);}
+  if(manual){item.lookup={title,artist};save();}
+  const choices=[];
+  if(!item.local&&/^[\w-]{11}$/.test(item.id)){
+   const bundled=await fetch('/captions/'+item.id+'.srt');
+   if(!current())return;
+   if(bundled.ok){
+    const sheet={source:'영상 대조 자막',text:await bundled.text()};
+    if(!current())return;
+    if(!manual||!currentSheet){await storeSheet(item,sheet,ticket);progress('기기에 포함된 시간 가사를 적용했습니다.');return;}
+    choices.push({label:sheet.source,sheet});
+   }
+  }
+  const result=await findSongLyrics(item,{title,artist},api,progress,current);
+  if(!current())return;
+  choices.push(...result.choices);
+  if(result.sheet&&!choices.some(c=>c.sheet===result.sheet))choices.push({label:result.sheet.source,sheet:result.sheet});
+  showChoices(item,choices,ticket);
+  if(result.sheet){
+   if(!currentSheet || (result.sheet.text===currentSheet.text&&result.sheet.format===currentSheet.format)){
+    await storeSheet(item,result.sheet,ticket);progress('가사를 저장했습니다.');return;
+   }
+  }
+  if(!$('lyricChoices').hidden){$('lyricChoices').open=true;progress('이 곡에 사용할 가사를 선택하세요.');}
+  else{ $('searchFields').open=true;progress((result.failures.length?result.failures.join(' · ')+' 조회 실패. 다시 시도하거나 ':'검색 결과가 없습니다. ')+'곡명·가수를 수정하거나 자막 파일을 열어 주세요.');}
+ }catch(e){progress(e.message);}
  finally{if(ticket===lyricGeneration){searching=false;controls();}}
-});
+}
+click('search',()=>searchLyrics(true));
 click('file',()=>$('captionFile').click());
 $('captionFile').onchange=async e=>{
  const file=e.target.files[0],item=track();e.target.value='';if(!file||!item)return;
- const ticket=++lyricGeneration;searching=false;controls();
+ const ticket=++lyricGeneration;searching=false;restoringLyrics=false;resetSearchDisplay();controls();
  try{if(file.size>2e6)throw Error('2MB 이하의 자막 파일을 선택하세요.');await storeSheet(item,{source:file.name,text:await file.text()},ticket);}
  catch(err){if(ticket===lyricGeneration)notify(err.message);}
 };
 function tab(lyrics){
  $('queuePanel').hidden=lyrics;$('lyricPanel').hidden=!lyrics;$('queueTab').setAttribute('aria-pressed',String(!lyrics));$('lyricTab').setAttribute('aria-pressed',String(lyrics));activeLine=-1;
+ if(lyrics)maybeSearchLyrics();
 }
 click('queueTab',()=>tab(false));click('lyricTab',()=>tab(true));
 setInterval(()=>{

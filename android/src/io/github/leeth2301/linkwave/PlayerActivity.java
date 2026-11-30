@@ -51,8 +51,12 @@ public final class PlayerActivity extends Activity {
                 if(!"https".equals(uri.getScheme()) || !getPackageName().equals(uri.getAuthority()))return null;
                 String path=uri.getPath();
                 try {
-                    if("GET".equals(req.getMethod()) && Arrays.asList("/app.js","/core.js","/library.js","/style.css").contains(path)){
+                    if("GET".equals(req.getMethod()) && Arrays.asList("/app.js","/core.js","/library.js","/lyrics.js","/style.css").contains(path)){
                         return new WebResourceResponse(path.endsWith(".css")?"text/css":"text/javascript","UTF-8",getAssets().open(path.substring(1)));
+                    }
+                    if("GET".equals(req.getMethod()) && path.matches("/captions/[A-Za-z0-9_-]{11}\\.srt")){
+                        try{return new WebResourceResponse("text/plain","UTF-8",getAssets().open(path.substring(1)));}
+                        catch(FileNotFoundException missing){return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",null,new ByteArrayInputStream(new byte[0]));}
                     }
                     if("GET".equals(req.getMethod()) && path.startsWith("/api/")){
                         String json=PublicMusic.request(path,uri);

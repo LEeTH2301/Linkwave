@@ -16,12 +16,13 @@
 <form id="addForm"><input id="link" aria-label="유튜브 링크" placeholder="유튜브 영상 또는 재생목록 링크" type="url" inputmode="url"><button id="add" class="primary">추가</button></form>
 <button id="importList" class="quiet" hidden>링크의 전체 재생목록 가져오기</button><button id="local" class="quiet">＋ 기기 음원</button><input type="file" accept="audio/*" hidden id="audioFile">
 <ol id="queue"></ol><p id="noTracks">유튜브 링크나 기기 음원을 추가하세요.</p></section>
-<section id="lyricPanel" hidden><div class="bar"><button id="search">시간 가사 검색</button><button id="file">자막 파일 열기</button>
+<section id="lyricPanel" hidden><div class="bar"><button id="search">가사 검색</button><button id="file">자막 파일 열기</button>
 <input type="file" accept=".lrc,.srt,.vtt,text/plain,text/vtt" hidden id="captionFile"></div>
 <details id="searchFields"><summary>검색할 곡명·가수</summary><label>곡명 <input id="searchTitle" maxlength="200"></label><label>가수 <input id="searchArtist" maxlength="160"></label></details>
+<p id="lyricStatus" role="status" aria-live="polite"></p><details id="lyricChoices" hidden><summary>다른 가사 선택</summary><div id="choiceList"></div></details>
 <div class="chat-actions"><a href="/chat-account">ChatGPT 계정</a><a href="/chat-translate" id="translate" hidden>한국어로 번역</a></div>
 <p id="chatStatus" role="status" aria-live="polite"></p>
 <p id="source"></p><div id="lyrics"></div></section>
 <dialog id="edit"><form method="dialog"><h2 id="editTitle"></h2><input id="name" aria-label="이름" maxlength="240"><div class="bar"><button value="cancel">닫기</button><button type="submit" value="ok" class="primary">확인</button></div></form></dialog>
 <dialog id="options"><h2 id="trackTitle"></h2><button id="rename">이름 변경</button><button id="up">위로 이동</button><button id="down">아래로 이동</button><button id="remove">목록에서 삭제</button><button id="closeMenu">닫기</button></dialog>
-</main><script src="core.js"></script><script src="library.js"></script><script src="app.js"></script></body></html>
+</main><script src="core.js"></script><script src="library.js"></script><script src="lyrics.js"></script><script src="app.js"></script></body></html>

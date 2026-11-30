@@ -23,7 +23,7 @@ final class PublicMusic {
         HttpURLConnection conn=(HttpURLConnection)new URL(url).openConnection();
         try{
             conn.setConnectTimeout(6500);conn.setReadTimeout(10000);
-            conn.setRequestProperty("User-Agent",url.startsWith(YOUTUBE)?AGENT:"Linkwave/0.1.0 (Android; github.com/LEeTH2301/Linkwave)");
+            conn.setRequestProperty("User-Agent",url.startsWith(YOUTUBE)?AGENT:"Linkwave/0.1.2 (Android; github.com/LEeTH2301/Linkwave)");
             conn.setRequestProperty("Accept-Language","ko,en;q=0.8");
             if(body!=null){
                 conn.setRequestMethod("POST");conn.setDoOutput(true);
@@ -31,6 +31,7 @@ final class PublicMusic {
                 try(OutputStream out=conn.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}
             }
             int status=conn.getResponseCode();
+            if(status==404)throw new FileNotFoundException("검색 결과가 없습니다.");
             if(status<200 || status>=300)throw new IOException("요청 실패 (HTTP "+status+")");
             try(InputStream in=conn.getInputStream()){return read(in,10*1024*1024);}
         }finally{conn.disconnect();}
@@ -50,6 +51,50 @@ final class PublicMusic {
             String title=field(uri,"title",200),artist=field(uri,"artist",160);
             if(title.isEmpty())throw new IOException("곡 제목을 확인하세요.");
             return fetch("https://lrclib.net/api/search?track_name="+Uri.encode(title)+(artist.isEmpty()?"":"&artist_name="+Uri.encode(artist)),null);
+        }
+        if(path.equals("/api/recording") || path.equals("/api/vocalLyrics") || path.equals("/api/registered")){
+            String id=field(uri,"id",32);
+            if(!id.matches("[A-Za-z0-9_-]{11}"))throw new IOException("영상 ID를 확인하세요.");
+            if(path.equals("/api/recording")){
+                JSONObject song=recording(id);
+                JSONArray langs=new JSONArray(),tracks=song.getJSONArray("tracks");
+                for(int i=0;i<tracks.length();i++)langs.put(tracks.getJSONObject(i).getString("lang"));
+                return new JSONObject(song,new String[]{"title","artist","description","duration"}).put("languages",langs).toString();
+            }
+            if(path.equals("/api/registered")){
+                JSONArray tracks=recording(id).getJSONArray("tracks");
+                for(int i=0;i<tracks.length();i++){
+                    JSONObject track=tracks.getJSONObject(i);
+                    if(!track.getString("lang").equals(field(uri,"lang",32)))continue;
+                    String url=track.getString("url");
+                    if(!url.startsWith(YOUTUBE+"/api/timedtext?"))break;
+                    String body=fetch(url+"&fmt=json3",null).trim();
+                    if(!body.startsWith("{"))break;
+                    JSONObject caption=new JSONObject(body);
+                    if(caption.optJSONArray("events")!=null)return new JSONObject().put("text",body).toString();
+                }
+                return "{}";
+            }
+            try{
+                JSONObject song=new JSONObject(fetch("https://vocadb.net/api/songs/byPv?pvService=Youtube&pvId="+id+"&fields=Lyrics",null));
+                JSONArray lyrics=song.optJSONArray("lyrics"),result=new JSONArray();
+                if(lyrics!=null)for(int i=0;i<lyrics.length();i++){
+                    JSONObject entry=lyrics.getJSONObject(i);
+                    boolean original="Original".equals(entry.optString("translationType"));
+                    JSONArray langs=entry.optJSONArray("cultureCodes");
+                    boolean korean=false;
+                    if(langs!=null)for(int j=0;j<langs.length();j++)if("ko".equals(langs.optString(j)))korean=true;
+                    if((original||korean&&"Translation".equals(entry.optString("translationType")))&&!entry.optString("value").trim().isEmpty())
+                        result.put(new JSONObject().put("text",entry.getString("value")).put("original",original).put("korean",korean));
+                }
+                return result.toString();
+            }catch(FileNotFoundException e){return "[]";}
+        }
+        if(path.equals("/api/releases")){
+            String term=field(uri,"term",200);
+            if(term.isEmpty())throw new IOException("발매 정보를 조회할 아티스트가 없습니다.");
+            JSONObject data=new JSONObject(fetch("https://itunes.apple.com/search?country=US&media=music&entity=song&limit=100&term="+Uri.encode(term),null));
+            return data.getJSONArray("results").toString();
         }
         if(path.equals("/api/playlist")){
             String id=field(uri,"id",160);
@@ -79,6 +124,35 @@ final class PublicMusic {
     private static JSONObject nested(JSONObject obj,String... path){
         for(String key:path){if(obj==null)return null;obj=obj.optJSONObject(key);}
         return obj;
+    }
+    private static final Map<String,JSONObject> recordings=new LinkedHashMap<>();
+    private static JSONObject recording(String id) throws Exception{
+        synchronized(recordings){
+            JSONObject saved=recordings.get(id);
+            if(saved!=null && saved.optLong("expires")>System.currentTimeMillis())return saved;
+        }
+        String html=fetch(YOUTUBE+"/watch?v="+id+"&hl=en",null);
+        Matcher marker=Pattern.compile("(?:var\\s+ytInitialPlayerResponse|window\\[[\"']ytInitialPlayerResponse[\"']\\])\\s*=\\s*").matcher(html);
+        if(!marker.find())throw new IOException("유튜브의 곡 정보를 확인할 수 없습니다.");
+        JSONObject player=(JSONObject)new JSONTokener(html.substring(marker.end())).nextValue();
+        JSONObject video=player.optJSONObject("videoDetails");
+        if(video==null||!id.equals(video.optString("videoId")))throw new IOException("유튜브의 곡 정보를 확인할 수 없습니다.");
+        JSONArray tracks=new JSONArray();JSONObject listing=nested(player,"captions","playerCaptionsTracklistRenderer");
+        JSONArray available=listing==null?null:listing.optJSONArray("captionTracks");
+        if(available!=null)for(int i=0;i<available.length();i++){
+            JSONObject c=available.getJSONObject(i);
+            if("asr".equals(c.optString("kind"))||c.optString("vssId").startsWith("a."))continue;
+            if(c.optString("baseUrl").startsWith(YOUTUBE+"/api/timedtext?"))
+                tracks.put(new JSONObject().put("lang",c.optString("languageCode")).put("url",c.getString("baseUrl")));
+        }
+        JSONObject result=new JSONObject().put("title",video.optString("title")).put("artist",video.optString("author"))
+            .put("duration",video.optInt("lengthSeconds")).put("description",video.optString("shortDescription"))
+            .put("tracks",tracks).put("expires",System.currentTimeMillis()+10*60*1000L);
+        synchronized(recordings){
+            if(recordings.size()>=24)recordings.remove(recordings.keySet().iterator().next());
+            recordings.put(id,result);
+        }
+        return result;
     }
     private static void collectPage(JSONArray page,String id,JSONArray result,Set<String> next) throws JSONException{
         for(int i=0;i<page.length();i++){

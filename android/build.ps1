@@ -4,7 +4,8 @@ param(
     [string]$PlatformJar,
     [string]$BuildTools,
     [Parameter(Mandatory=$true)][string]$Keystore,
-    [string]$KeyAlias='linkwave'
+    [string]$KeyAlias='linkwave',
+    [string]$PersonalCaptionDirectory
 )
 $ErrorActionPreference='Stop'
 if(!$PlatformJar){$PlatformJar=Join-Path $SdkRoot 'platforms/android-35/android.jar'}
@@ -14,6 +15,7 @@ $env:JAVA_HOME=$JdkRoot
 $jdk=Join-Path $JdkRoot 'bin'
 $env:PATH=$jdk+[IO.Path]::PathSeparator+$env:PATH
 $out=Join-Path $PSScriptRoot 'build'
+if($PersonalCaptionDirectory){$PersonalCaptionDirectory=(Resolve-Path -LiteralPath $PersonalCaptionDirectory).Path}
 $temp=Join-Path $out ([Guid]::NewGuid().ToString('N'))
 $win=[Environment]::OSVersion.Platform -eq 'Win32NT'
 function Run([string]$tool,[string[]]$arguments){
@@ -25,6 +27,10 @@ Push-Location -LiteralPath $temp
 try{
     $assets=Join-Path $temp 'assets'
     Get-ChildItem (Join-Path $PSScriptRoot 'assets') -File | Copy-Item -Destination $assets
+    if($PersonalCaptionDirectory){
+        $captionAssets=New-Item -ItemType Directory -Path (Join-Path $assets 'captions')
+        Get-ChildItem -LiteralPath $PersonalCaptionDirectory -File | Where-Object {$_.Name -cmatch '^[A-Za-z0-9_-]{11}\.srt$'} | Copy-Item -Destination $captionAssets.FullName
+    }
     Copy-Item (Join-Path $PSScriptRoot '../Player/ui/core.js') -Destination $assets
     $base=Join-Path $temp 'base.apk'
     $aapt=Join-Path $BuildTools $(if($win){'aapt2.exe'}else{'aapt2'})

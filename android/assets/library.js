@@ -30,23 +30,20 @@ function following(tracks,current,{repeat,shuffle},visited,ended,step=1,random=M
 }
 function searchIdentity(track){
  let title=(track.sourceTitle||track.title).replace(/^\s*(?:\[MV\]|【MV】)\s*/i,'')
+  .replace(/^\s*[(（\[]\s*(?:재업로드|re-?upload(?:ed)?)(?:\s*[,·][^)）\]]*)?[)）\]]\s*/i,'')
   .replace(/\s*[(\[](?:official (?:music video|audio|video)|lyrics? video|mv)[)\]]/ig,'').trim();
- let artist=(track.artist||'').replace(/\s+- Topic$/i,'').trim();
+ let artist=track.local?'':(track.artist||'').replace(/\s+- Topic$/i,'').trim();
  const split=title.match(/^(.+?)\s+[-–—]\s+(.+)$/);
  if(split && /^(?:(?:official|english|korean|japanese|한국어|일본어|영어|공식)\s+)*(?:lyrics?|가사|자막)(?:\b|\s|$)/i.test(split[2])){
   title=split[1].trim();artist='';
  }else if(split){artist=split[1].trim();title=split[2].trim();}
+ else{
+  const quoted=title.match(/^(.+?)[「『]([^「」『』]+)[」』]\s*$/);
+  const credited=title.match(/^(.+?)\s+[／/]\s+(.+?)\s+(?:feat\.?|ft\.)\s*(.+)$/i);
+  if(quoted){title=quoted[2].trim();artist=quoted[1].replace(/\s+feat\..*$/i,'').trim();}
+  else if(credited&&!/\b(?:cover|remix|live)\b|커버|리믹스/i.test(credited[3])){title=credited[1].trim();artist=credited[2].trim();}
+ }
  return {title,artist};
-}
-function chooseLyrics(records,title,artist,duration){
- const norm=s=>(s||'').normalize('NFKC').toLowerCase().replace(/[\s\p{P}]+/gu,'');
- const credits=s=>s.split(/\s*(?:[,;&、]| feat\.? )\s*/i).map(norm).filter(Boolean);
- const exact=records.filter(r=>norm(r.trackName)===norm(title) && !r.instrumental && r.syncedLyrics?.trim() &&
-  Number.isFinite(r.duration) && (!duration || Math.abs(r.duration-duration)<=3));
- const byCredit=artist?exact.filter(r=>credits(r.artistName||'').some(n=>credits(artist).includes(n))):[];
- const pool=byCredit.length?byCredit:exact;
- if(!byCredit.length && (!duration || new Set(pool.map(r=>credits(r.artistName||'')[0])).size!==1 || artist))return null;
- return pool.slice().sort((a,b)=>Math.abs(a.duration-duration)-Math.abs(b.duration-duration))[0]||null;
 }
 let storagePromise;
 function translatableRows(cues){

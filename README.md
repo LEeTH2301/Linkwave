@@ -1,6 +1,6 @@
 # Linkwave
 
-**Android 시험판**은 Android 8.0 이상에서 사용할 수 있습니다. 가사 탭에서 본인 ChatGPT 계정을 연결하면 원어 가사 아래에 한국어 번역을 함께 표시합니다. [Android APK 다운로드](https://github.com/LEeTH2301/Linkwave/releases/download/android-v0.1.1/Linkwave-Android.apk) · [모바일 사용 안내](android/README.md)
+**Android 시험판**은 Android 8.0 이상에서 사용할 수 있습니다. 가사 탭에서 본인 ChatGPT 계정을 연결하면 원어 가사 아래에 한국어 번역을 함께 표시합니다. [Android APK 다운로드](https://github.com/LEeTH2301/Linkwave/releases/download/android-v0.1.2/Linkwave-Android.apk) · [모바일 사용 안내](android/README.md)
 
 유튜브 재생목록을 관리하고, 곡의 재생 시각에 맞춰 원어 가사와 한국어 가사를 함께 보여 주는 Windows용 플레이어입니다. 별도 가사창에서 가사 줄을 눌러 해당 구간으로 이동할 수 있습니다.
 
