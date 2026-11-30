@@ -27,10 +27,6 @@ Push-Location -LiteralPath $temp
 try{
     $assets=Join-Path $temp 'assets'
     Get-ChildItem (Join-Path $PSScriptRoot 'assets') -File | Copy-Item -Destination $assets
-    if($PersonalCaptionDirectory){
-        $captionAssets=New-Item -ItemType Directory -Path (Join-Path $assets 'captions')
-        Get-ChildItem -LiteralPath $PersonalCaptionDirectory -File | Where-Object {$_.Name -cmatch '^[A-Za-z0-9_-]{11}\.srt$'} | Copy-Item -Destination $captionAssets.FullName
-    }
     Copy-Item (Join-Path $PSScriptRoot '../Player/ui/core.js') -Destination $assets
     $base=Join-Path $temp 'base.apk'
     $aapt=Join-Path $BuildTools $(if($win){'aapt2.exe'}else{'aapt2'})
@@ -49,7 +45,16 @@ try{
     $dex=Join-Path $temp 'dex'
     Run (Join-Path $jdk 'java') @('-cp',(Join-Path $BuildTools 'lib/d8.jar'),'com.android.tools.r8.D8','--min-api','26','--lib',$PlatformJar,'--output',$dex,$jar)
     $zip=[IO.Compression.ZipFile]::Open($base,[IO.Compression.ZipArchiveMode]::Update)
-    try{[void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $dex 'classes.dex'),'classes.dex')}finally{$zip.Dispose()}
+    try{
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $dex 'classes.dex'),'classes.dex')
+        if($PersonalCaptionDirectory){
+            foreach($file in (Get-ChildItem -LiteralPath $PersonalCaptionDirectory -File)){
+                if($file.Name -cmatch '^[A-Za-z0-9_-]{11}\.srt$'){
+                    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$file.FullName,('assets/captions/'+$file.Name))
+                }
+            }
+        }
+    }finally{$zip.Dispose()}
     $aligned=Join-Path $temp 'aligned.apk'
     Run (Join-Path $BuildTools $(if($win){'zipalign.exe'}else{'zipalign'})) @('-f','4','base.apk','aligned.apk')
     $signed=Join-Path $temp 'Linkwave-Android.apk'

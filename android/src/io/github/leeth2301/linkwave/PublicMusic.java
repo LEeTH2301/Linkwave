@@ -76,7 +76,9 @@ final class PublicMusic {
                 return "{}";
             }
             try{
-                JSONObject song=new JSONObject(fetch("https://vocadb.net/api/songs/byPv?pvService=Youtube&pvId="+id+"&fields=Lyrics",null));
+                String byVideo=fetch("https://vocadb.net/api/songs/byPv?pvService=Youtube&pvId="+id+"&fields=Lyrics",null).trim();
+                if(byVideo.isEmpty() || byVideo.equals("null"))return "[]";
+                JSONObject song=new JSONObject(byVideo);
                 JSONArray lyrics=song.optJSONArray("lyrics"),result=new JSONArray();
                 if(lyrics!=null)for(int i=0;i<lyrics.length();i++){
                     JSONObject entry=lyrics.getJSONObject(i);
